@@ -65,7 +65,7 @@ def _normalise_email(email: str) -> str:
 
 @router.get("/auth/google/login")
 def google_login(request: Request):
-    """Redirect the owner to Google's sign-in screen."""
+    """Redirect to Google's sign-in screen (admin allowlist only)."""
     if not settings.google_client_id:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                             detail="Google sign-in is not configured yet.")
@@ -79,6 +79,27 @@ def google_login(request: Request):
         "prompt": "select_account",
     }
     return RedirectResponse(f"{GOOGLE_AUTH_URL}?{urllib.parse.urlencode(params)}")
+
+
+def _ensure_google_user(claims: dict) -> dict:
+    """Return the verified ``users`` row for a Google sign-in.
+
+    Admin allowlist emails sign in with Google and never sign up, so
+    their row is created on first Google sign-in (Google already
+    verified the email, hence ``is_verified``). The password hash is
+    a random unusable value — password login stays impossible until
+    they set one via forgot-password. An existing unverified row for
+    the same email is simply marked verified.
+    """
+    email = _normalise_email(claims.get("email") or "")
+    user = db_manager.get_user_by_email(email)
+    if user is None:
+        name = (claims.get("name") or "").strip() or email.split("@")[0]
+        user = db_manager.create_user(
+            name, email, hash_password(secrets.token_urlsafe(32)))
+    if not user.get("is_verified"):
+        user = db_manager.set_user_verified(email) or user
+    return user
 
 
 @router.get("/auth/google/callback", name="google_callback")
@@ -111,6 +132,7 @@ async def google_callback(request: Request, code: str | None = None):
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY,
                             detail="Google sign-in failed. Please try again.") from exc
 
+    _ensure_google_user(claims)
     response = RedirectResponse(url=settings.frontend_origin, status_code=303)
     response.set_cookie(SESSION_COOKIE, auth_service.create_session(claims["email"]),
                         httponly=True, secure=settings.is_production,
