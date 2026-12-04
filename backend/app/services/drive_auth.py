@@ -43,6 +43,10 @@ GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
 GOOGLE_REVOKE_URL = "https://oauth2.googleapis.com/revoke"
 DRIVE_FILE_SCOPE = "https://www.googleapis.com/auth/drive.file"
+# My Universe pool connects also need to know WHICH Google account was
+# connected (the pool label + unique key). drive.file alone does not
+# authorise the userinfo endpoint, so pool connects add this scope.
+EMAIL_SCOPE = "https://www.googleapis.com/auth/userinfo.email"
 
 
 class DriveAuthError(Exception):
@@ -54,15 +58,21 @@ def get_drive_redirect_uri() -> str:
     return settings.frontend_origin.rstrip("/") + "/auth/drive/callback"
 
 
-def build_drive_auth_url(state: str) -> str:
-    """Google consent URL for Drive (drive.file scope, offline access)."""
+def build_drive_auth_url(state: str, include_email: bool = False) -> str:
+    """Google consent URL for Drive (drive.file scope, offline access).
+
+    ``include_email`` adds the userinfo.email scope — required for My
+    Universe pool connects, which must learn which Google account was
+    connected. The diary Drive connect does not need it.
+    """
     if not settings.google_client_id:
         raise DriveAuthError("Google sign-in is not configured yet.")
+    scope = DRIVE_FILE_SCOPE + (f" {EMAIL_SCOPE}" if include_email else "")
     params = {
         "client_id": settings.google_client_id,
         "redirect_uri": get_drive_redirect_uri(),
         "response_type": "code",
-        "scope": DRIVE_FILE_SCOPE,
+        "scope": scope,
         "access_type": "offline",  # long-lived refresh token
         "prompt": "consent",  # always return a refresh token
         "include_granted_scopes": "true",
@@ -115,15 +125,34 @@ def exchange_code_for_tokens(code: str, redirect_uri: str) -> dict:
 
 
 def fetch_google_account_email(access_token: str) -> str:
-    """The Google account's email for a fresh access token (pool label)."""
+    """The Google account's email for a fresh access token (pool label).
+
+    Primary source is the userinfo endpoint (needs the userinfo.email
+    scope, which pool connects request). Falls back to Drive's
+    about.get, which the drive.file scope alone can read, so a token
+    minted without the email scope still identifies its account.
+    """
     import httpx
 
+    headers = {"Authorization": f"Bearer {access_token}"}
     try:
         resp = httpx.get(
             "https://www.googleapis.com/oauth2/v2/userinfo",
-            headers={"Authorization": f"Bearer {access_token}"}, timeout=10)
+            headers=headers, timeout=10)
         resp.raise_for_status()
         email = (resp.json().get("email") or "").strip().lower()
+        if email:
+            return email
+    except Exception as exc:
+        logger.warning("userinfo email read failed, trying Drive about: %s", exc)
+    try:
+        resp = httpx.get(
+            "https://www.googleapis.com/drive/v3/about",
+            params={"fields": "user(emailAddress)"},
+            headers=headers, timeout=10)
+        resp.raise_for_status()
+        email = ((resp.json().get("user") or {}).get("emailAddress")
+                 or "").strip().lower()
     except Exception as exc:
         raise DriveAuthError(
             "Google did not return an account email.") from exc

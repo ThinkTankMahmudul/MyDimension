@@ -297,3 +297,57 @@ def test_upload_rejects_empty_and_oversize_files(monkeypatch):
                        files={"file": ("huge.bin", big,
                                        "application/octet-stream")})
     assert resp.status_code == 400
+
+
+# -- Google connect scope (live bug 2026-12-05) ---------------------------
+# The pool callback learns the connected account's email from Google's
+# userinfo endpoint, which drive.file alone does not authorise. The
+# first live connect failed with universe=error for exactly that
+# reason, so the connect URL must request userinfo.email too, and the
+# email fetch must fall back to Drive about.get.
+
+def test_universe_connect_url_requests_email_scope(monkeypatch):
+    monkeypatch.setattr(settings, "google_client_id", "test-client-id")
+    resp = client.get("/api/universe/drive/connect?provider=google_drive",
+                      cookies=ADMIN_COOKIES, follow_redirects=False)
+    assert resp.status_code == 303
+    location = resp.headers["location"]
+    assert "accounts.google.com" in location
+    assert "drive.file" in location
+    assert "userinfo.email" in location
+
+
+def test_diary_drive_url_has_no_email_scope(monkeypatch):
+    from app.services.drive_auth import build_drive_auth_url
+
+    monkeypatch.setattr(settings, "google_client_id", "test-client-id")
+    assert "userinfo.email" not in build_drive_auth_url("state")
+    assert "userinfo.email" in build_drive_auth_url("state",
+                                                    include_email=True)
+
+
+def test_fetch_account_email_falls_back_to_drive_about(monkeypatch):
+    import httpx
+
+    from app.services.drive_auth import fetch_google_account_email
+
+    class _Resp:
+        def __init__(self, payload=None, fail=False):
+            self._payload = payload or {}
+            self._fail = fail
+
+        def raise_for_status(self):
+            if self._fail:
+                raise RuntimeError("403")
+
+        def json(self):
+            return self._payload
+
+    def fake_get(url, headers=None, params=None, timeout=None):
+        if "userinfo" in url:
+            return _Resp(fail=True)  # drive.file token: 403 here
+        assert "drive/v3/about" in url
+        return _Resp({"user": {"emailAddress": "Fatima.TJ2004@Gmail.com"}})
+
+    monkeypatch.setattr(httpx, "get", fake_get)
+    assert fetch_google_account_email("token") == "fatima.tj2004@gmail.com"

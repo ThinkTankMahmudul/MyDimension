@@ -127,7 +127,9 @@ def universe_connect(provider: str = "google_drive",
             raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                                 detail="Google sign-in is not configured yet.")
         try:
-            url = build_drive_auth_url(state)
+            # include_email: the pool must learn which Google account
+            # connected; drive.file alone cannot read the userinfo.
+            url = build_drive_auth_url(state, include_email=True)
         except DriveAuthError as exc:
             raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                                 detail=str(exc)) from exc
