@@ -31,7 +31,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from .api import routes_ai, routes_auth, routes_calendar, routes_drive, routes_entries, routes_media
+from .api import routes_ai, routes_auth, routes_calendar, routes_drive, routes_entries, routes_media, routes_universe
 from .core.config import settings
 from .services.database_manager import db_manager
 
@@ -93,6 +93,7 @@ app.include_router(routes_auth.router)
 app.include_router(routes_drive.router)
 app.include_router(routes_entries.router)
 app.include_router(routes_media.router)
+app.include_router(routes_universe.router)
 app.include_router(routes_ai.router)
 app.include_router(routes_calendar.router)
 

@@ -52,6 +52,9 @@ class DatabaseManager:
         self._users: dict[str, dict] = {}  # keyed by lower-cased email
         self._codes: dict[str, dict] = {}  # keyed by code id
         self._drive_tokens: dict[str, str] = {}  # user_id -> encrypted refresh token
+        # My Universe pool (dev fallback only).
+        self._storage_accounts: dict[str, dict] = {}  # id -> account row
+        self._universe_files: dict[str, dict] = {}  # id -> file row
 
     @property
     def using_postgres(self) -> bool:
@@ -605,6 +608,269 @@ class DatabaseManager:
                             (user_id,))
         else:
             self._drive_tokens.pop(user_id, None)
+
+    # -- My Universe: storage accounts (one Drive/OneDrive per pool) -----
+    # Rows are scoped by pool_id: the admin pool ("admin") is shared by
+    # every admin email; a regular user's pool_id is their own user id.
+    # The encrypted refresh token is stored but NEVER returned by the
+    # list/get helpers below — only get_storage_account_token() reads it.
+    def upsert_storage_account(self, pool_id: str, provider: str,
+                               account_email: str, refresh_token_enc: str,
+                               quota_total: int = 0, quota_used: int = 0,
+                               label: str | None = None) -> dict:
+        """Connect (or reconnect) one account in a pool. Reconnecting
+        the same provider+email reuses the row, so files uploaded
+        before a disconnect become visible again automatically."""
+        account_email = _normalise_email(account_email)
+        now = _utcnow()
+        if self.using_postgres:
+            with self._connect() as conn, conn.cursor() as cur:
+                cur.execute(
+                    "INSERT INTO storage_accounts"
+                    " (pool_id, provider, account_email, label, refresh_token_enc,"
+                    "  quota_total, quota_used, status, last_checked_at, updated_at)"
+                    " VALUES (%s, %s, %s, %s, %s, %s, %s, 'connected', %s, %s)"
+                    " ON CONFLICT (pool_id, provider, account_email) DO UPDATE"
+                    " SET label = EXCLUDED.label,"
+                    "     refresh_token_enc = EXCLUDED.refresh_token_enc,"
+                    "     quota_total = EXCLUDED.quota_total,"
+                    "     quota_used = EXCLUDED.quota_used,"
+                    "     status = 'connected',"
+                    "     last_checked_at = EXCLUDED.last_checked_at,"
+                    "     updated_at = EXCLUDED.updated_at"
+                    " RETURNING id",
+                    (pool_id, provider, account_email,
+                     label or account_email, refresh_token_enc,
+                     int(quota_total or 0), int(quota_used or 0), now, now),
+                )
+                account_id = str(cur.fetchone()[0])
+            return self.get_storage_account(account_id) or {}
+        for row in self._storage_accounts.values():
+            if (row["pool_id"] == pool_id and row["provider"] == provider
+                    and row["account_email"] == account_email):
+                row.update({"label": label or account_email,
+                            "refresh_token_enc": refresh_token_enc,
+                            "quota_total": int(quota_total or 0),
+                            "quota_used": int(quota_used or 0),
+                            "status": "connected", "last_checked_at": now})
+                return self._public_account(row)
+        account_id = str(uuid.uuid4())
+        row = {"id": account_id, "pool_id": pool_id, "provider": provider,
+               "account_email": account_email, "label": label or account_email,
+               "refresh_token_enc": refresh_token_enc,
+               "quota_total": int(quota_total or 0),
+               "quota_used": int(quota_used or 0),
+               "status": "connected", "last_checked_at": now,
+               "created_at": now}
+        self._storage_accounts[account_id] = row
+        return self._public_account(row)
+
+    @staticmethod
+    def _public_account(row: dict) -> dict:
+        """Account dict safe for API responses (no refresh token)."""
+        return {k: v for k, v in row.items() if k != "refresh_token_enc"}
+
+    @staticmethod
+    def _row_to_account(row) -> dict:
+        keys = ("id", "pool_id", "provider", "account_email", "label",
+                "refresh_token_enc", "quota_total", "quota_used", "status",
+                "last_checked_at", "created_at")
+        data = dict(zip(keys, row))
+        data["id"] = str(data["id"])
+        return data
+
+    def list_storage_accounts(self, pool_id: str) -> list[dict]:
+        """Accounts in a pool, newest first — without refresh tokens."""
+        if self.using_postgres:
+            with self._connect() as conn, conn.cursor() as cur:
+                cur.execute(
+                    "SELECT id, pool_id, provider, account_email, label,"
+                    " refresh_token_enc, quota_total, quota_used, status,"
+                    " last_checked_at, created_at FROM storage_accounts"
+                    " WHERE pool_id = %s ORDER BY created_at",
+                    (pool_id,))
+                return [self._public_account(self._row_to_account(r))
+                        for r in cur.fetchall()]
+        rows = [r for r in self._storage_accounts.values()
+                if r["pool_id"] == pool_id]
+        rows.sort(key=lambda r: r["created_at"])
+        return [self._public_account(r) for r in rows]
+
+    def get_storage_account(self, account_id: str,
+                            pool_id: str | None = None) -> dict | None:
+        """One account (no token). ``pool_id`` scopes the lookup."""
+        if self.using_postgres:
+            query = ("SELECT id, pool_id, provider, account_email, label,"
+                     " refresh_token_enc, quota_total, quota_used, status,"
+                     " last_checked_at, created_at FROM storage_accounts"
+                     " WHERE id = %s")
+            params: list = [account_id]
+            if pool_id is not None:
+                query += " AND pool_id = %s"
+                params.append(pool_id)
+            with self._connect() as conn, conn.cursor() as cur:
+                cur.execute(query, params)
+                row = cur.fetchone()
+            return self._public_account(self._row_to_account(row)) if row else None
+        row = self._storage_accounts.get(str(account_id))
+        if row is None or (pool_id is not None and row["pool_id"] != pool_id):
+            return None
+        return self._public_account(row)
+
+    def get_storage_account_token(self, account_id: str,
+                                  pool_id: str | None = None) -> str | None:
+        """The account's encrypted refresh token (internal use only)."""
+        if self.using_postgres:
+            query = "SELECT refresh_token_enc FROM storage_accounts WHERE id = %s"
+            params: list = [account_id]
+            if pool_id is not None:
+                query += " AND pool_id = %s"
+                params.append(pool_id)
+            with self._connect() as conn, conn.cursor() as cur:
+                cur.execute(query, params)
+                row = cur.fetchone()
+            return row[0] if row else None
+        row = self._storage_accounts.get(str(account_id))
+        if row is None or (pool_id is not None and row["pool_id"] != pool_id):
+            return None
+        return row.get("refresh_token_enc") or None
+
+    def set_storage_account_status(self, account_id: str, status: str,
+                                   quota_total: int | None = None,
+                                   quota_used: int | None = None,
+                                   clear_token: bool = False) -> dict | None:
+        """Update status (and optionally quota). Disconnect clears the
+        token so a reconnect must go through provider consent again;
+        the account row and its files stay, so reconnect restores them."""
+        if self.using_postgres:
+            sets, params = ["status = %s"], [status]
+            if quota_total is not None:
+                sets.append("quota_total = %s")
+                params.append(int(quota_total))
+            if quota_used is not None:
+                sets.append("quota_used = %s")
+                params.append(int(quota_used))
+            if clear_token:
+                sets.append("refresh_token_enc = ''")
+            sets.append("updated_at = now()")
+            params.append(account_id)
+            with self._connect() as conn, conn.cursor() as cur:
+                cur.execute(
+                    f"UPDATE storage_accounts SET {', '.join(sets)} WHERE id = %s",
+                    params)
+        else:
+            row = self._storage_accounts.get(str(account_id))
+            if row is None:
+                return None
+            row["status"] = status
+            if quota_total is not None:
+                row["quota_total"] = int(quota_total)
+            if quota_used is not None:
+                row["quota_used"] = int(quota_used)
+            if clear_token:
+                row["refresh_token_enc"] = ""
+        return self.get_storage_account(account_id)
+
+    # -- My Universe: files ------------------------------------------------
+    def create_universe_file(self, pool_id: str, provider: str,
+                             remote_file_id: str, file_name: str,
+                             mime_type: str, kind: str, file_size: int,
+                             storage_account_id: str | None = None) -> dict:
+        file_id = str(uuid.uuid4())
+        created_at = _utcnow()
+        if self.using_postgres:
+            with self._connect() as conn, conn.cursor() as cur:
+                cur.execute(
+                    "INSERT INTO universe_files"
+                    " (id, pool_id, storage_account_id, provider, remote_file_id,"
+                    "  file_name, mime_type, kind, file_size, created_at)"
+                    " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                    (file_id, pool_id, storage_account_id, provider,
+                     remote_file_id, file_name, mime_type, kind,
+                     int(file_size or 0), created_at),
+                )
+        else:
+            self._universe_files[file_id] = {
+                "id": file_id, "pool_id": pool_id,
+                "storage_account_id": storage_account_id, "provider": provider,
+                "remote_file_id": remote_file_id, "file_name": file_name,
+                "mime_type": mime_type, "kind": kind,
+                "file_size": int(file_size or 0), "created_at": created_at,
+            }
+        return self.get_universe_file(file_id, pool_id) or {
+            "id": file_id, "pool_id": pool_id,
+            "storage_account_id": storage_account_id, "provider": provider,
+            "remote_file_id": remote_file_id, "file_name": file_name,
+            "mime_type": mime_type, "kind": kind,
+            "file_size": int(file_size or 0), "created_at": created_at,
+        }
+
+    def list_universe_files(self, pool_id: str, kind: str | None = None,
+                            connected_account_ids: set[str] | None = None
+                            ) -> list[dict]:
+        """Files in a pool, newest first. When ``connected_account_ids``
+        is given, files of disconnected accounts are hidden (disconnect
+        hides, never deletes)."""
+        if self.using_postgres:
+            query = ("SELECT id, pool_id, storage_account_id, provider,"
+                     " remote_file_id, file_name, mime_type, kind, file_size,"
+                     " created_at FROM universe_files WHERE pool_id = %s")
+            params: list = [pool_id]
+            if kind:
+                query += " AND kind = %s"
+                params.append(kind)
+            query += " ORDER BY created_at DESC"
+            with self._connect() as conn, conn.cursor() as cur:
+                cur.execute(query, params)
+                rows = [self._row_to_universe_file(r) for r in cur.fetchall()]
+        else:
+            rows = [dict(r) for r in self._universe_files.values()
+                    if r["pool_id"] == pool_id
+                    and (kind is None or r["kind"] == kind)]
+            rows.sort(key=lambda r: r["created_at"], reverse=True)
+        if connected_account_ids is not None:
+            rows = [r for r in rows
+                    if r.get("storage_account_id") is None
+                    or str(r["storage_account_id"]) in connected_account_ids]
+        return rows
+
+    def get_universe_file(self, file_id: str, pool_id: str) -> dict | None:
+        if self.using_postgres:
+            with self._connect() as conn, conn.cursor() as cur:
+                cur.execute(
+                    "SELECT id, pool_id, storage_account_id, provider,"
+                    " remote_file_id, file_name, mime_type, kind, file_size,"
+                    " created_at FROM universe_files WHERE id = %s AND pool_id = %s",
+                    (file_id, pool_id))
+                row = cur.fetchone()
+            return self._row_to_universe_file(row) if row else None
+        row = self._universe_files.get(str(file_id))
+        if row is None or row["pool_id"] != pool_id:
+            return None
+        return dict(row)
+
+    def delete_universe_file(self, file_id: str, pool_id: str) -> dict | None:
+        row = self.get_universe_file(file_id, pool_id)
+        if row is None:
+            return None
+        if self.using_postgres:
+            with self._connect() as conn, conn.cursor() as cur:
+                cur.execute("DELETE FROM universe_files WHERE id = %s AND pool_id = %s",
+                            (file_id, pool_id))
+        else:
+            self._universe_files.pop(str(file_id), None)
+        return row
+
+    @staticmethod
+    def _row_to_universe_file(row) -> dict:
+        keys = ("id", "pool_id", "storage_account_id", "provider",
+                "remote_file_id", "file_name", "mime_type", "kind",
+                "file_size", "created_at")
+        data = dict(zip(keys, row))
+        data["id"] = str(data["id"])
+        if data["storage_account_id"] is not None:
+            data["storage_account_id"] = str(data["storage_account_id"])
+        return data
 
     # -- moods -----------------------------------------------------------
     def record_mood(self, mood: str, entry_id: str | None = None,

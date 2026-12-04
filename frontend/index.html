@@ -145,6 +145,7 @@
       <a class="nav-link" data-route-link href="#/journal"><span class="ico">✎</span> <span data-i18n="nav.journal">My Journal</span></a>
       <a class="nav-link" data-route-link href="#/ai"><span class="ico">✦</span> <span data-i18n="nav.ai">AI Assistant</span></a>
       <a class="nav-link" data-route-link href="#/media"><span class="ico">▣</span> <span data-i18n="nav.media">Media Vault</span></a>
+      <a class="nav-link" data-route-link href="#/universe"><span class="ico">✧</span> <span data-i18n="nav.universe">My Universe</span></a>
       <a class="nav-link" data-route-link href="#/calendar"><span class="ico">▦</span> <span data-i18n="nav.calendar">Calendar</span></a>
       <a class="nav-link" data-route-link href="#/insights"><span class="ico">◐</span> <span data-i18n="nav.insights">Insights</span></a>
       <a class="nav-link" data-route-link href="#/settings"><span class="ico">⚙</span> <span data-i18n="nav.settings">Settings</span></a>
@@ -379,6 +380,28 @@
           <button class="tab" type="button" data-media-tab="files" role="tab" aria-selected="false"><span data-i18n="media.files">Files</span></button>
         </div>
         <div class="card"><div id="mediaGallery" class="gallery"></div></div>
+      </section>
+
+      <!-- ======== MY UNIVERSE ======== -->
+      <section id="page-universe" class="page" aria-label="My Universe">
+        <div class="page-head"><h2 data-i18n="universe.title">My Universe</h2>
+          <button class="btn" type="button" id="universeUploadBtn" data-i18n="universe.upload">＋ Upload</button></div>
+        <input id="universeUploadInput" type="file" class="file-input-hidden">
+        <p class="small muted" data-i18n="universe.originalNote">Original quality — files upload and download exactly as they are. No compression, no resizing.</p>
+        <div class="card"><h3 data-i18n="universe.poolTitle">Storage Pool</h3>
+          <div id="universePoolBar"></div>
+          <p class="small muted" id="universePoolNote"></p>
+          <div id="universeAccounts"></div>
+          <p><button class="btn secondary" type="button" id="universeConnectGoogle" data-i18n="universe.connectGoogle">Connect Google Drive</button>
+          <button class="btn secondary" type="button" id="universeConnectOneDrive" data-i18n="universe.connectOneDrive">Connect OneDrive</button></p>
+          <p class="small muted" data-i18n="universe.connectHint">Each account connects once — sign in with that Google or Microsoft account and tap Allow. After that the connection renews itself.</p></div>
+        <div class="tabs" role="tablist" aria-label="Universe type">
+          <button class="tab active" type="button" data-universe-tab="photo" role="tab" aria-selected="true"><span data-i18n="universe.photos">Photos</span></button>
+          <button class="tab" type="button" data-universe-tab="video" role="tab" aria-selected="false"><span data-i18n="universe.videos">Videos</span></button>
+          <button class="tab" type="button" data-universe-tab="file" role="tab" aria-selected="false"><span data-i18n="universe.files">Files</span></button>
+        </div>
+        <div class="card"><div id="universeGallery" class="gallery"></div>
+          <div id="universeFileList"></div></div>
       </section>
 
       <!-- ======== CALENDAR ======== -->

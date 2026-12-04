@@ -2,7 +2,7 @@
  * App shell: hash routing, dashboard, calendar, mood insights, settings,
  * shared confirm modal + toast. Screens are sections in index.html (SPA);
  * routes: #/dashboard, #/journal, #/entry/<id>, #/ai, #/media,
- *          #/calendar, #/insights, #/settings
+ *          #/universe, #/calendar, #/insights, #/settings
  * Mood math is always from real API data — no hard-coded 82%/128 numbers.
  * Calendars are Monday-first, as on the design board.
  */
@@ -13,16 +13,17 @@
   function t(key, vars) { return window.MyDimensionI18n ? window.MyDimensionI18n.t(key, vars) : key; }
   function loc() { return window.MyDimensionI18n ? window.MyDimensionI18n.locale() : undefined; }
 
-  var ROUTES = ['dashboard', 'journal', 'entry', 'ai', 'media', 'calendar', 'insights', 'settings'];
+  var ROUTES = ['dashboard', 'journal', 'entry', 'ai', 'media', 'universe', 'calendar', 'insights', 'settings'];
   var calCursor = new Date(); calCursor.setDate(1);
   var miniCursor = new Date(); miniCursor.setDate(1);
   var selectedDay = null;
   var mediaTab = 'all';
+  var universeTab = 'photo';
   var entryRec = { recorder: null, chunks: [], timer: null, blob: null };
 
   // Shell version: the live re-test reads this to confirm the browser
   // is running the fixed JS, not a stale service-worker copy.
-  var SHELL_VERSION = '2026-11-26-searchfix';
+  var SHELL_VERSION = '2026-12-05-universe';
   window.addEventListener('error', function (e) {
     try { showError(e.message || 'Something went wrong.'); } catch (err) { /* ignore */ }
   });
@@ -75,7 +76,7 @@
       a.classList.toggle('active', href === '#/' + route || (route === 'entry' && href === '#/journal'));
     });
     document.getElementById('sidebar').classList.remove('open');
-    var loaders = { dashboard: loadDashboard, journal: loadJournalPage, entry: function () { return loadEntryDetail(parsed.param); }, ai: loadAiPage, media: loadMediaPage, calendar: loadCalendarPage, insights: loadInsights, settings: loadSettings };
+    var loaders = { dashboard: loadDashboard, journal: loadJournalPage, entry: function () { return loadEntryDetail(parsed.param); }, ai: loadAiPage, media: loadMediaPage, universe: loadUniversePage, calendar: loadCalendarPage, insights: loadInsights, settings: loadSettings };
     if (loaders[route]) loaders[route]().catch(function (err) { showError(err.message || err); });
     window.scrollTo(0, 0);
   }
@@ -633,6 +634,125 @@
     catch (err) { showError(err.message); }
   }
 
+  /* ---------- My Universe (storage pool) ---------- */
+  // Photos tab shows photos + videos together (Google Photos style);
+  // the Videos tab filters to video only, Files to everything else.
+  // Uploads keep original quality: the backend stores the bytes as-is.
+  function fmtSize(bytes) {
+    if (!bytes) return '0 KB';
+    if (bytes < 1024) return bytes + ' B';
+    if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
+    if (bytes < 1024 * 1024 * 1024) return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+    return (bytes / (1024 * 1024 * 1024)).toFixed(1) + ' GB';
+  }
+  function escHtml(s) { return window.MyDimensionJournal.esc(s); }
+
+  async function loadUniversePage() {
+    hideError();
+    var poolEl = document.getElementById('universePoolBar');
+    var noteEl = document.getElementById('universePoolNote');
+    var accEl = document.getElementById('universeAccounts');
+    var galEl = document.getElementById('universeGallery');
+    var listEl = document.getElementById('universeFileList');
+    if (!poolEl) return;
+    var pool;
+    try {
+      pool = await window.MyDimensionApi.getUniversePool();
+    } catch (err) { showError(err.message); return; }
+    var total = pool.quota_total || 0, used = pool.quota_used || 0;
+    var pct = total > 0 ? Math.min(100, Math.round(used / total * 100)) : 0;
+    poolEl.innerHTML = '<div style="display:flex;justify-content:space-between"><span><strong>' +
+      escHtml(pool.is_admin_pool ? 'Admin pool' : 'My pool') + '</strong> — ' +
+      escHtml(pool.quota_used_gb || '') + ' used of ' + escHtml(pool.quota_total_gb || '') +
+      '</span><span>' + pct + '%</span></div>' +
+      '<div style="height:9px;border-radius:99px;background:#e5e7eb;margin-top:6px;overflow:hidden">' +
+      '<div style="width:' + pct + '%;height:100%;background:linear-gradient(90deg,#12B89A,#AFA0E8)"></div></div>';
+    noteEl.textContent = (pool.connected_accounts || 0) + ' / ' + (pool.total_accounts || 0) +
+      ' accounts connected' + (pool.is_admin_pool ? ' — shared by all admin emails.' : '.');
+    var accounts = pool.accounts || [];
+    if (!accounts.length) {
+      accEl.innerHTML = '<p class="small muted">' + escHtml(t('universe.noStorage')) + '</p>';
+    } else {
+      accEl.innerHTML = accounts.map(function (a) {
+        var free = a.quota_total > 0 ? fmtSize(Math.max(0, a.quota_total - a.quota_used)) : '—';
+        var badge = a.status === 'connected' ? '' : ' <span class="muted">(' + escHtml(t('universe.disconnected')) + ')</span>';
+        return '<div class="small" style="padding:4px 0;border-bottom:1px solid #f3f4f6">' +
+          escHtml(a.provider === 'google_drive' ? 'Google Drive' : 'OneDrive') + ' • ' +
+          escHtml(a.account_email) + ' • ' + fmtSize(a.quota_used || 0) + ' / ' +
+          (a.quota_total > 0 ? fmtSize(a.quota_total) : '—') + ' • ' + free + ' free' + badge +
+          (a.status === 'connected'
+            ? ' <button class="btn ghost small" type="button" data-universe-refresh="' + escHtml(a.id) + '">' + escHtml(t('universe.refresh')) + '</button>' +
+              ' <button class="btn ghost small" type="button" data-universe-disconnect="' + escHtml(a.id) + '">' + escHtml(t('universe.disconnect')) + '</button>'
+            : '') + '</div>';
+      }).join('');
+    }
+    // Result of a connect redirect (?universe=connected|error).
+    try {
+      var res = new URLSearchParams(window.location.search).get('universe');
+      if (res === 'connected') toast(t('toast.driveConnected'));
+      else if (res === 'error') showError(t('toast.driveConnectError'));
+      if (res) {
+        var u = new URL(window.location.href);
+        u.searchParams.delete('universe');
+        window.history.replaceState(null, '', u.toString());
+      }
+    } catch (e) { /* ignore */ }
+    await refreshUniverseFiles();
+  }
+
+  async function refreshUniverseFiles() {
+    var galEl = document.getElementById('universeGallery');
+    var listEl = document.getElementById('universeFileList');
+    if (!galEl) return;
+    var files;
+    try {
+      // Photos tab lists photos + videos (like Google Photos); the
+      // Videos and Files tabs filter to their own kind.
+      if (universeTab === 'photo') {
+        var photos = await window.MyDimensionApi.listUniverseFiles('photo');
+        var videos = await window.MyDimensionApi.listUniverseFiles('video');
+        files = photos.concat(videos).sort(function (a, b) {
+          return new Date(b.created_at) - new Date(a.created_at);
+        });
+      } else {
+        files = await window.MyDimensionApi.listUniverseFiles(universeTab);
+      }
+    } catch (err) { showError(err.message); return; }
+    if (universeTab === 'file') {
+      galEl.innerHTML = '';
+      if (!files.length) {
+        listEl.innerHTML = '<p class="muted small">' + escHtml(t('universe.noFiles')) + '</p>';
+        return;
+      }
+      listEl.innerHTML = files.map(function (f) {
+        return '<div class="small" style="padding:6px 0;border-bottom:1px solid #f3f4f6">' +
+          escHtml(f.file_name) + ' • ' + fmtSize(f.file_size || 0) + ' • ' +
+          escHtml(f.provider === 'google_drive' ? 'Google Drive' : 'OneDrive') +
+          ' <a href="' + window.MyDimensionApi.getUniverseFileUrl(f.id) + '">' + escHtml(t('universe.download')) + '</a>' +
+          ' <button class="btn ghost small" type="button" data-universe-delete="' + escHtml(f.id) + '" data-universe-name="' + escHtml(f.file_name) + '">' + escHtml(t('universe.delete')) + '</button></div>';
+      }).join('');
+      return;
+    }
+    listEl.innerHTML = '';
+    if (!files.length) {
+      galEl.innerHTML = '<p class="muted small">' + escHtml(universeTab === 'video' ? t('universe.noVideos') : t('universe.noPhotos')) + '</p>';
+      return;
+    }
+    galEl.innerHTML = files.map(function (f) {
+      var inner;
+      if (f.kind === 'video') {
+        inner = '<video src="' + window.MyDimensionApi.getUniverseFileUrl(f.id) +
+          '" controls preload="metadata" style="width:100%;height:100%;object-fit:cover"></video>';
+      } else {
+        inner = '<img src="' + window.MyDimensionApi.getUniverseFileUrl(f.id) +
+          '" alt="' + escHtml(f.file_name) + '" loading="lazy" style="width:100%;height:100%;object-fit:cover">';
+      }
+      return '<figure class="gallery-item" style="margin:0">' + inner +
+        '<figcaption class="small muted" style="padding:4px 2px">' + escHtml(f.file_name) +
+        ' <button class="btn ghost small" type="button" data-universe-delete="' + escHtml(f.id) + '" data-universe-name="' + escHtml(f.file_name) + '">' + escHtml(t('universe.delete')) + '</button></figcaption></figure>';
+    }).join('');
+  }
+
   /* ---------- settings ---------- */
   async function loadSettings() {
     hideError();
@@ -1049,6 +1169,58 @@
       try { await window.MyDimensionMedia.uploadFile(f, kind, ''); toast(t('toast.uploaded')); await loadMediaPage(); }
       catch (err) { showError(err.message); }
       e.target.value = '';
+    });
+
+    // My Universe: tabs + upload + connect buttons.
+    document.querySelectorAll('[data-universe-tab]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        universeTab = b.getAttribute('data-universe-tab');
+        document.querySelectorAll('[data-universe-tab]').forEach(function (x) {
+          var on = x === b; x.classList.toggle('active', on); x.setAttribute('aria-selected', String(on));
+        });
+        refreshUniverseFiles().catch(function (err) { showError(err.message); });
+      });
+    });
+    document.getElementById('universeUploadBtn').addEventListener('click', function () { document.getElementById('universeUploadInput').click(); });
+    document.getElementById('universeUploadInput').addEventListener('change', async function (e) {
+      var f = e.target.files[0]; if (!f) return;
+      var fd = new FormData(); fd.append('file', f);
+      try {
+        await window.MyDimensionApi.uploadUniverseFile(fd);
+        toast(t('toast.uploaded'));
+        await loadUniversePage();
+      } catch (err) { showError(err.message); }
+      e.target.value = '';
+    });
+    document.getElementById('universeConnectGoogle').addEventListener('click', function () {
+      window.location.href = '/api/universe/drive/connect?provider=google_drive';
+    });
+    document.getElementById('universeConnectOneDrive').addEventListener('click', function () {
+      window.location.href = '/api/universe/drive/connect?provider=onedrive';
+    });
+    // Delegated: per-file delete + per-account refresh/disconnect.
+    document.getElementById('page-universe').addEventListener('click', async function (e) {
+      var delBtn = e.target.closest('[data-universe-delete]');
+      if (delBtn) {
+        var ok = await confirmDialog({ title: t('confirm.deleteFileTitle'), text: t('confirm.deleteFileText', { name: delBtn.getAttribute('data-universe-name') || '' }), yes: t('confirm.delete') });
+        if (!ok) return;
+        try { await window.MyDimensionApi.deleteUniverseFile(delBtn.getAttribute('data-universe-delete')); toast(t('toast.fileDeleted')); await loadUniversePage(); }
+        catch (err) { showError(err.message); }
+        return;
+      }
+      var refBtn = e.target.closest('[data-universe-refresh]');
+      if (refBtn) {
+        try { await window.MyDimensionApi.refreshUniverseAccount(refBtn.getAttribute('data-universe-refresh')); await loadUniversePage(); }
+        catch (err) { showError(err.message); }
+        return;
+      }
+      var disBtn = e.target.closest('[data-universe-disconnect]');
+      if (disBtn) {
+        var ok2 = await confirmDialog({ title: t('universe.disconnectTitle'), text: t('universe.disconnectText'), yes: t('universe.disconnect') });
+        if (!ok2) return;
+        try { await window.MyDimensionApi.disconnectUniverseAccount(disBtn.getAttribute('data-universe-disconnect')); toast(t('toast.driveDisconnected')); await loadUniversePage(); }
+        catch (err) { showError(err.message); }
+      }
     });
 
     // AI actions + chat.

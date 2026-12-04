@@ -45,6 +45,18 @@ class Settings:
         self.gemini_api_key: str | None = os.getenv("GEMINI_API_KEY") or None
         self.google_client_id: str | None = os.getenv("GOOGLE_CLIENT_ID") or None
         self.google_client_secret: str | None = os.getenv("GOOGLE_CLIENT_SECRET") or None
+        # Microsoft (Azure) app for OneDrive in My Universe. Register one
+        # app in Azure Portal (personal Microsoft accounts allowed) with
+        # redirect URI <FRONTEND_ORIGIN>/api/universe/onedrive/callback and
+        # delegated Files.ReadWrite + offline_access, then set these three.
+        # Until then OneDrive connect returns a friendly "not configured".
+        self.ms_client_id: str | None = os.getenv("MS_CLIENT_ID") or None
+        self.ms_client_secret: str | None = os.getenv("MS_CLIENT_SECRET") or None
+        self.ms_redirect_uri: str | None = (
+            os.getenv("MS_REDIRECT_URI")
+            or (os.getenv("FRONTEND_ORIGIN", "http://localhost:8000").rstrip("/")
+                + "/api/universe/onedrive/callback")
+        )
         self.session_secret: str = os.getenv("SESSION_SECRET", "dev-only-change-me")
         self.frontend_origin: str = os.getenv("FRONTEND_ORIGIN", "http://localhost:8000")
         self.environment: str = os.getenv("ENVIRONMENT", "development")
@@ -78,6 +90,30 @@ class Settings:
     @property
     def is_production(self) -> bool:
         return self.environment.lower() == "production"
+
+    @property
+    def admin_emails(self) -> set[str]:
+        """Every email with main-admin access to the My Universe pool.
+
+        Always includes ``ADMIN_EMAIL``. The other admin emails come
+        from the ``ADMIN_EMAILS`` environment variable (comma-separated)
+        — they are NEVER written in code, because this repo is public
+        and the list is the user's private admin circle. Set it in
+        Vercel env vars, e.g.
+        ``ADMIN_EMAILS=fatima.tj2004@gmail.com,marshihamehrin@gmail.com,...``.
+        Parsed on every access so tests can monkeypatch the env var.
+        """
+        emails = {self.admin_email.strip().lower()}
+        for raw in os.getenv("ADMIN_EMAILS", "").split(","):
+            email = raw.strip().lower()
+            if email:
+                emails.add(email)
+        return emails
+
+    @property
+    def onedrive_configured(self) -> bool:
+        """True when the Microsoft (Azure) app for OneDrive is set up."""
+        return bool(self.ms_client_id and self.ms_client_secret)
 
 
 # Single shared settings object for the whole app.

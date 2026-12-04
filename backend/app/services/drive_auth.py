@@ -114,6 +114,24 @@ def exchange_code_for_tokens(code: str, redirect_uri: str) -> dict:
     return tokens
 
 
+def fetch_google_account_email(access_token: str) -> str:
+    """The Google account's email for a fresh access token (pool label)."""
+    import httpx
+
+    try:
+        resp = httpx.get(
+            "https://www.googleapis.com/oauth2/v2/userinfo",
+            headers={"Authorization": f"Bearer {access_token}"}, timeout=10)
+        resp.raise_for_status()
+        email = (resp.json().get("email") or "").strip().lower()
+    except Exception as exc:
+        raise DriveAuthError(
+            "Google did not return an account email.") from exc
+    if not email:
+        raise DriveAuthError("Google did not return an account email.")
+    return email
+
+
 def revoke_refresh_token(refresh_token: str) -> None:
     """Best-effort revoke at Google (failures are ignored)."""
     import httpx

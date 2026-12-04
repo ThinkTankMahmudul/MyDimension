@@ -29,6 +29,12 @@ ROOT_FOLDER = "MyDimension Memories"
 PHOTOS_FOLDER = "Photos"
 VOICE_FOLDER = "Voice-Memories"
 
+# My Universe pool folders (separate from the diary's Memories folder).
+UNIVERSE_FOLDER = "My Universe"
+UNIVERSE_PHOTOS_FOLDER = "Photos"
+UNIVERSE_VIDEOS_FOLDER = "Videos"
+UNIVERSE_FILES_FOLDER = "Files"
+
 
 class DriveNotConfiguredError(Exception):
     """This user has not connected Google Drive yet."""
@@ -37,11 +43,15 @@ class DriveNotConfiguredError(Exception):
 class GoogleDriveService:
     """Upload/download/delete files in one user's Google Drive."""
 
-    def __init__(self, credentials=None, root_folder_id: str | None = None) -> None:
+    def __init__(self, credentials=None, root_folder_id: str | None = None,
+                 universe: bool = False) -> None:
         # ``credentials`` is a google-auth Credentials object (from the
         # user's refresh token); it refreshes its access token itself.
+        # ``universe=True`` stores into "My Universe / Photos|Videos|
+        # Files" instead of the diary's "MyDimension Memories" folder.
         self._credentials = credentials
         self.root_folder_id = root_folder_id
+        self.universe = universe
         self._service = None
         self._folders: dict[str, str] = {}
 
@@ -65,6 +75,15 @@ class GoogleDriveService:
     def ensure_folders(self) -> dict[str, str]:
         """Create ``MyDimension Memories / Photos|Voice-Memories`` if missing."""
         service = self._client()
+        if self.universe:
+            # Pool layout: "My Universe" / Photos | Videos | Files.
+            self._folders[UNIVERSE_FOLDER] = self._find_or_create_folder(
+                service, UNIVERSE_FOLDER, None)
+            for name in (UNIVERSE_PHOTOS_FOLDER, UNIVERSE_VIDEOS_FOLDER,
+                         UNIVERSE_FILES_FOLDER):
+                self._folders[name] = self._find_or_create_folder(
+                    service, name, self._folders[UNIVERSE_FOLDER])
+            return self._folders
         if self.root_folder_id:
             # Pinned folder (the owner's existing folder): use it as-is.
             self._folders[ROOT_FOLDER] = self.root_folder_id
@@ -75,6 +94,21 @@ class GoogleDriveService:
         self._folders[VOICE_FOLDER] = self._find_or_create_folder(
             service, VOICE_FOLDER, self._folders[ROOT_FOLDER])
         return self._folders
+
+    def quota(self) -> tuple[int, int]:
+        """(total, used) bytes for this Drive account (0, 0 if unknown)."""
+        service = self._client()
+        about = service.about().get(fields="storageQuota").execute()
+        quota = about.get("storageQuota") or {}
+        try:
+            total = int(quota.get("limit") or 0)
+        except (TypeError, ValueError):
+            total = 0
+        try:
+            used = int(quota.get("usage") or 0)
+        except (TypeError, ValueError):
+            used = 0
+        return total, used
 
     @staticmethod
     def _find_or_create_folder(service, name: str, parent_id: str | None) -> str:
@@ -91,11 +125,20 @@ class GoogleDriveService:
         return service.files().create(body=body, fields="id").execute()["id"]
 
     def upload(self, file_name: str, mime_type: str, data: bytes,
-               media_type: str) -> str:
-        """Upload bytes to Drive; return the Drive file id."""
+               media_type: str, subfolder: str | None = None) -> str:
+        """Upload bytes to Drive; return the Drive file id.
+
+        Bytes are stored exactly as given — no re-encoding, resizing or
+        compression, so a photo/video keeps its original resolution.
+        ``subfolder`` (My Universe: Photos/Videos/Files) overrides the
+        diary media_type folder when given.
+        """
         service = self._client()
         folders = self.ensure_folders()
-        parent = folders[PHOTOS_FOLDER if media_type == "photo" else VOICE_FOLDER]
+        if subfolder:
+            parent = folders[subfolder]
+        else:
+            parent = folders[PHOTOS_FOLDER if media_type == "photo" else VOICE_FOLDER]
         from googleapiclient.http import MediaIoBaseUpload
 
         media = MediaIoBaseUpload(io.BytesIO(data), mimetype=mime_type)
@@ -147,3 +190,19 @@ def get_drive_service_for_user(user_id: str, is_owner: bool = False) -> GoogleDr
         root_folder_id = None
     return GoogleDriveService(credentials=credentials,
                               root_folder_id=root_folder_id)
+
+
+def get_drive_service_for_account(refresh_token_enc: str) -> GoogleDriveService:
+    """My Universe Drive service from a stored (encrypted) pool token.
+
+    Always a universe service ("My Universe" folder); pool accounts
+    never use the owner's pinned diary folder.
+    """
+    from .drive_auth import (
+        decrypt_refresh_token,
+        drive_credentials_from_refresh_token,
+    )
+
+    credentials = drive_credentials_from_refresh_token(
+        decrypt_refresh_token(refresh_token_enc))
+    return GoogleDriveService(credentials=credentials, universe=True)

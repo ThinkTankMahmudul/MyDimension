@@ -128,3 +128,45 @@ CREATE INDEX IF NOT EXISTS idx_verification_codes_purpose ON email_verification_
 CREATE INDEX IF NOT EXISTS idx_entries_user_id ON diary_entries (user_id);
 CREATE INDEX IF NOT EXISTS idx_mood_records_user_id ON mood_records (user_id);
 CREATE INDEX IF NOT EXISTS idx_memory_files_user_id ON memory_files (user_id);
+
+-- My Universe storage pool (2026-12-05). One row per connected cloud
+-- account (Google Drive / OneDrive) inside a pool. pool_id "admin"
+-- is the shared admin pool (every admin email sees it); a regular
+-- user's pool_id is their own user id, so pools can never mix.
+-- Disconnect only flips status + clears the token: the row and its
+-- files stay, so reconnecting the same account restores everything.
+CREATE TABLE IF NOT EXISTS storage_accounts (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    pool_id TEXT NOT NULL,
+    provider TEXT NOT NULL CHECK (provider IN ('google_drive', 'onedrive')),
+    account_email TEXT NOT NULL,
+    label TEXT,
+    refresh_token_enc TEXT NOT NULL DEFAULT '',
+    quota_total BIGINT NOT NULL DEFAULT 0,
+    quota_used BIGINT NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'connected'
+        CHECK (status IN ('connected', 'disconnected', 'error')),
+    last_checked_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (pool_id, provider, account_email)
+);
+CREATE INDEX IF NOT EXISTS idx_storage_accounts_pool ON storage_accounts (pool_id);
+
+-- My Universe files: only the remote id + metadata live here; the
+-- bytes live in the provider account. kind is photo / video / file
+-- (audio counts as file — mp3s live in the Files tab).
+CREATE TABLE IF NOT EXISTS universe_files (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    pool_id TEXT NOT NULL,
+    storage_account_id UUID REFERENCES storage_accounts(id) ON DELETE SET NULL,
+    provider TEXT NOT NULL CHECK (provider IN ('google_drive', 'onedrive')),
+    remote_file_id TEXT NOT NULL,
+    file_name TEXT NOT NULL,
+    mime_type TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('photo', 'video', 'file')),
+    file_size BIGINT NOT NULL DEFAULT 0,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_universe_files_pool ON universe_files (pool_id);
+CREATE INDEX IF NOT EXISTS idx_universe_files_kind ON universe_files (pool_id, kind);

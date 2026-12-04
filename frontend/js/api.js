@@ -187,6 +187,26 @@
     },
     deleteMedia: function (id) { return request('/api/media/' + encodeURIComponent(id), { method: 'DELETE' }); },
 
+    // My Universe — the storage pool. Admin emails share one pool
+    // (~100 GB across their Google Drives + OneDrives); anyone else
+    // sees only their own pool. Uploads keep original quality.
+    getUniversePool: function () { return request('/api/universe/pool'); },
+    listUniverseFiles: function (kind) {
+      return request('/api/universe/files' + (kind ? '?kind=' + encodeURIComponent(kind) : ''));
+    },
+    // File bytes for <img>/<video> tags — the metadata route returns JSON, not bytes.
+    getUniverseFileUrl: function (id) { return '/api/universe/files/' + encodeURIComponent(id) + '/download'; },
+    uploadUniverseFile: function (formData) {
+      return request('/api/universe/upload', { method: 'POST', body: formData });
+    },
+    deleteUniverseFile: function (id) { return request('/api/universe/files/' + encodeURIComponent(id), { method: 'DELETE' }); },
+    disconnectUniverseAccount: function (id) {
+      return json('/api/universe/accounts/' + encodeURIComponent(id) + '/disconnect', 'POST', {});
+    },
+    refreshUniverseAccount: function (id) {
+      return json('/api/universe/accounts/' + encodeURIComponent(id) + '/refresh', 'POST', {});
+    },
+
     // AI — each call sends ONLY the selected entry/audio, on an explicit user action.
     // Request: { text, entry_id? }. Response: { result, model?, note? }.
     aiMood: function (payload) { return json('/api/ai/mood', 'POST', payload); },

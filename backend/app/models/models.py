@@ -184,3 +184,104 @@ class MediaFile:
             "user_id": str(self.user_id) if self.user_id is not None else None,
             "created_at": self.created_at.isoformat(),
         }
+
+
+# -- My Universe (storage pool) -------------------------------------------
+# A StorageAccount is one connected cloud account (one Google Drive or
+# one OneDrive) inside a pool. A pool is either the shared admin pool
+# (pool_id "admin" — every admin email sees the same pool) or one
+# regular user's own pool (pool_id = that user's id). The refresh
+# token is stored encrypted in the DB and is NEVER in to_dict().
+VALID_PROVIDERS = {"google_drive", "onedrive"}
+VALID_UNIVERSE_KINDS = {"photo", "video", "file"}
+
+
+class StorageAccount:
+    """One connected Drive/OneDrive account inside a pool."""
+
+    def __init__(self, pool_id: str, provider: str, account_email: str,
+                 refresh_token_enc: str = "",
+                 quota_total: int = 0, quota_used: int = 0,
+                 status: str = "connected", label: str | None = None,
+                 account_id: str | None = None,
+                 created_at: datetime | None = None) -> None:
+        if provider not in VALID_PROVIDERS:
+            raise ValueError(f"Unknown provider: {provider!r}.")
+        if status not in ("connected", "disconnected", "error"):
+            raise ValueError(f"Unknown status: {status!r}.")
+        self.id: str = str(account_id) if account_id is not None else str(uuid.uuid4())
+        self.pool_id = pool_id
+        self.provider = provider
+        self.account_email = (account_email or "").strip().lower()
+        self.label = label or self.account_email
+        self.__refresh_token_enc = refresh_token_enc  # private: never in to_dict()
+        self.quota_total = int(quota_total or 0)
+        self.quota_used = int(quota_used or 0)
+        self.status = status
+        self.created_at: datetime = created_at or _utcnow()
+
+    @property
+    def refresh_token_enc(self) -> str:
+        return self.__refresh_token_enc
+
+    @property
+    def free_bytes(self) -> int:
+        """Free bytes, or -1 when the quota is unknown (total 0)."""
+        if self.quota_total <= 0:
+            return -1
+        return max(0, self.quota_total - self.quota_used)
+
+    def to_dict(self) -> dict:
+        # No token here — responses must never carry credentials.
+        return {
+            "id": str(self.id), "pool_id": self.pool_id,
+            "provider": self.provider, "account_email": self.account_email,
+            "label": self.label,
+            "quota_total": self.quota_total, "quota_used": self.quota_used,
+            "free_bytes": self.free_bytes,
+            "status": self.status,
+            "created_at": self.created_at.isoformat(),
+        }
+
+
+class UniverseFile:
+    """One file in My Universe. The bytes live in a provider account;
+    only the remote id + metadata live here. Original bytes are never
+    re-encoded: upload stores them as-is and download streams them back.
+    """
+
+    def __init__(self, pool_id: str, provider: str, remote_file_id: str,
+                 file_name: str, mime_type: str, kind: str,
+                 file_size: int = 0, storage_account_id: str | None = None,
+                 file_id: str | None = None,
+                 created_at: datetime | None = None) -> None:
+        if provider not in VALID_PROVIDERS:
+            raise ValueError(f"Unknown provider: {provider!r}.")
+        if kind not in VALID_UNIVERSE_KINDS:
+            raise ValueError(f"Unknown kind: {kind!r}.")
+        self.id: str = str(file_id) if file_id is not None else str(uuid.uuid4())
+        self.pool_id = pool_id
+        self.storage_account_id = (
+            str(storage_account_id) if storage_account_id is not None else None)
+        self.provider = provider
+        self.__remote_file_id = remote_file_id  # private, read-only
+        self.file_name = file_name
+        self.mime_type = mime_type
+        self.kind = kind
+        self.file_size = int(file_size or 0)
+        self.created_at: datetime = created_at or _utcnow()
+
+    @property
+    def remote_file_id(self) -> str:
+        return self.__remote_file_id
+
+    def to_dict(self) -> dict:
+        return {
+            "id": str(self.id), "pool_id": self.pool_id,
+            "storage_account_id": self.storage_account_id,
+            "provider": self.provider,
+            "remote_file_id": self.__remote_file_id,
+            "file_name": self.file_name, "mime_type": self.mime_type,
+            "kind": self.kind, "file_size": self.file_size,
+            "created_at": self.created_at.isoformat(),
+        }

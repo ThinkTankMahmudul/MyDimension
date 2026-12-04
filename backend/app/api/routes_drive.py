@@ -69,6 +69,11 @@ def drive_callback(request: Request, code: str | None = None,
     if error:
         logger.warning("Drive connect cancelled/failed at Google: %s", error)
         return RedirectResponse(_settings_url("error"), status_code=303)
+    # My Universe pool connect: state "universe:<pool>:<provider>:<sig>".
+    # The refresh token goes to storage_accounts (the pool), not to the
+    # per-user drive_tokens table, and the user lands on #/universe.
+    if (state or "").startswith("universe:"):
+        return _universe_drive_callback(request, code, state)
     state_user_id = verify_state(state or "")
     if not state_user_id or not code:
         return RedirectResponse(_settings_url("error"), status_code=303)
@@ -92,6 +97,59 @@ def drive_callback(request: Request, code: str | None = None,
         logger.exception("Drive connect failed unexpectedly: %s", exc)
         return RedirectResponse(_settings_url("error"), status_code=303)
     return RedirectResponse(_settings_url("connected"), status_code=303)
+
+
+def _universe_url(result: str) -> str:
+    """Back to My Universe with the connect result in the query string."""
+    return f"{settings.frontend_origin.rstrip('/')}/?universe={result}#/universe"
+
+
+def _universe_drive_callback(request: Request, code: str | None,
+                             state: str):
+    """Google returns here for a My Universe pool connect."""
+    from ..core.security import verify_session_token
+    from ..services.drive_auth import fetch_google_account_email
+    from ..services.drive_service import get_drive_service_for_account
+    from ..services.universe import is_admin_email, verify_pool_state
+
+    parsed = verify_pool_state(state)
+    if not parsed or not code:
+        return RedirectResponse(_universe_url("error"), status_code=303)
+    pool_id, _provider = parsed
+    session = request.cookies.get("mydimension_session")
+    email = verify_session_token(session) if session else None
+    user = db_manager.get_user_by_email(email) if email else None
+    if user is None:
+        return RedirectResponse(_universe_url("error"), status_code=303)
+    # Only a pool member may connect an account into it: admins into
+    # the admin pool, anyone else only into their own pool.
+    allowed = (pool_id == "admin" and is_admin_email(user["email"])) or (
+        pool_id == str(user["id"]))
+    if not allowed:
+        logger.warning("Universe Drive callback: user is not in pool %s.", pool_id)
+        return RedirectResponse(_universe_url("error"), status_code=303)
+    try:
+        tokens = exchange_code_for_tokens(code, get_drive_redirect_uri())
+        account_email = fetch_google_account_email(tokens["access_token"])
+        encrypted = encrypt_refresh_token(tokens["refresh_token"])
+        # Quota is best-effort: a failed read leaves 0/0 (unknown) and
+        # the account still connects; it refreshes on upload / refresh.
+        quota_total, quota_used = 0, 0
+        try:
+            service = get_drive_service_for_account(encrypted)
+            quota_total, quota_used = service.quota()
+        except Exception as exc:  # quota read must not fail the connect
+            logger.warning("Universe Drive quota read failed: %s", exc)
+        db_manager.upsert_storage_account(
+            pool_id, "google_drive", account_email, encrypted,
+            quota_total=quota_total, quota_used=quota_used)
+    except DriveAuthError as exc:
+        logger.warning("Universe Drive connect failed: %s", exc)
+        return RedirectResponse(_universe_url("error"), status_code=303)
+    except Exception as exc:  # never leak a traceback to the browser
+        logger.exception("Universe Drive connect failed unexpectedly: %s", exc)
+        return RedirectResponse(_universe_url("error"), status_code=303)
+    return RedirectResponse(_universe_url("connected"), status_code=303)
 
 
 @router.post("/api/drive/disconnect")
