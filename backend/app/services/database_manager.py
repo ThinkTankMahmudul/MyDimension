@@ -245,8 +245,20 @@ class DatabaseManager:
                 entries_by_user = [
                     {"user_id": str(r[0]) if r[0] else None, "count": r[1]}
                     for r in cur.fetchall()]
+                # Entry metadata (never body text) so the owner can
+                # identify rows during a security/data investigation.
+                cur.execute(
+                    "SELECT e.id, e.title, e.mood, e.created_at, "
+                    "e.updated_at, u.email FROM diary_entries e "
+                    "LEFT JOIN users u ON u.id = e.user_id "
+                    "ORDER BY e.created_at")
+                entries = [{"id": str(r[0]), "title": r[1], "mood": r[2],
+                            "created_at": r[3].isoformat() if r[3] else None,
+                            "updated_at": r[4].isoformat() if r[4] else None,
+                            "owner_email": r[5]}
+                           for r in cur.fetchall()]
             return {"users": users, "tables": tables,
-                    "entries_by_user": entries_by_user}
+                    "entries_by_user": entries_by_user, "entries": entries}
         return {
             "users": [{"id": str(u["id"]), "email": u["email"],
                        "is_verified": bool(u["is_verified"]),
@@ -263,6 +275,14 @@ class DatabaseManager:
                     if (str(e["user_id"]) if e.get("user_id") else None) == uid)}
                 for uid in {str(e["user_id"]) if e.get("user_id") else None
                             for e in self._entries.values()}],
+            "entries": [
+                {"id": str(e["id"]), "title": e.get("title"),
+                 "mood": e.get("mood"), "created_at": None,
+                 "updated_at": None,
+                 "owner_email": next(
+                     (u["email"] for u in self._users.values()
+                      if str(u["id"]) == str(e.get("user_id"))), None)}
+                for e in self._entries.values()],
         }
 
     # -- email verification / password-reset codes ----------------------

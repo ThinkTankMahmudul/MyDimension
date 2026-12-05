@@ -27,8 +27,9 @@ client = TestClient(app, raise_server_exceptions=False)
 
 def _seed_entry(entry_id, user_id):
     db_manager._entries[entry_id] = {
-        "id": entry_id, "title": "Seed", "content": "x", "mood": "happy",
-        "tags": [], "summary": "", "theme": "default", "user_id": user_id,
+        "id": entry_id, "title": "Seed", "content": "SECRET-BODY-TEXT",
+        "mood": "happy", "tags": [], "summary": "", "theme": "default",
+        "user_id": user_id,
     }
 
 
@@ -70,5 +71,7 @@ def test_diagnostics_owner_only_and_counts():
     emails = {u["email"] for u in data["users"]}
     assert settings.admin_email in emails
     assert "other@example.com" in emails
-    # Counts only — no entry content leaks.
-    assert "Seed" not in resp.text
+    # Entry metadata for identification, but never body text.
+    assert data["entries"]
+    assert all("title" in e and "owner_email" in e for e in data["entries"])
+    assert "SECRET-BODY-TEXT" not in resp.text
