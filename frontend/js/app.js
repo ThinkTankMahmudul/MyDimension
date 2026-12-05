@@ -326,6 +326,8 @@
     window.MyDimensionJournal.renderMoodPicker();
     window.MyDimensionJournal.renderThemePicker();
     window.MyDimensionJournal.restoreDraftIfAny();
+    await window.MyDimensionJournal.refreshJournalPageList()
+      .catch(function (err) { showError(err.message); });
   }
   // Sharing: the note currently on the detail page (kept so the PNG/PDF
   // buttons can render it without re-fetching).

@@ -397,6 +397,17 @@
       return true;
     });
     renderList(document.getElementById('journalList'), sortedEntries(list));
+    // Keep the My Journal page list in sync after save/delete/filter.
+    refreshJournalPageList().catch(function () {});
+    return list;
+  }
+
+  async function refreshJournalPageList() {
+    // My Journal shows every entry (no dashboard filters) below the form.
+    var box = document.getElementById('journalPageList');
+    if (!box) return [];
+    var list = await loadEntries({});
+    renderList(box, sortedEntries(list));
     return list;
   }
 
@@ -415,6 +426,7 @@
     entryDate: entryDate, coverClass: coverClass, coverArt: coverArt, coverArtAlt: coverArtAlt, COVER_ART: COVER_ART,
     loadEntries: loadEntries, getCached: getCached, findCached: findCached,
     sortedEntries: sortedEntries, renderList: renderList, refreshJournalList: refreshJournalList,
+    refreshJournalPageList: refreshJournalPageList,
     saveCurrent: saveCurrent, fillForm: fillForm, resetForm: resetForm,
     startNew: startNew, getEditingId: function () { return editingId; },
     renderMoodPicker: renderMoodPicker, saveDraft: saveDraft, clearDraft: clearDraft,

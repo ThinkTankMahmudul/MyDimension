@@ -351,3 +351,18 @@ def test_fetch_account_email_falls_back_to_drive_about(monkeypatch):
 
     monkeypatch.setattr(httpx, "get", fake_get)
     assert fetch_google_account_email("token") == "fatima.tj2004@gmail.com"
+
+
+def test_onedrive_scopes_include_user_read(monkeypatch):
+    """get_account_email reads /me, which needs User.Read — the same
+    trap as Google's userinfo scope on the first Drive connect."""
+    from app.services.onedrive_service import MS_SCOPES, build_onedrive_auth_url
+
+    assert "Files.ReadWrite" in MS_SCOPES
+    assert "User.Read" in MS_SCOPES
+    assert "offline_access" in MS_SCOPES
+    monkeypatch.setattr(settings, "ms_client_id", "test-ms-client")
+    monkeypatch.setattr(settings, "ms_client_secret", "test-ms-secret")
+    url = build_onedrive_auth_url("state-x")
+    assert "User.Read" in url
+    assert "Files.ReadWrite" in url

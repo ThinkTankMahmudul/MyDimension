@@ -6,10 +6,12 @@ folder in that account's OneDrive (``Photos`` / ``Videos`` / ``Files``
 subfolders); only the Graph item id + metadata are stored here.
 
 Auth is plain OAuth 2.0 over httpx (no SDK): the Azure app needs
-delegated ``Files.ReadWrite`` + ``offline_access`` so a refresh token
-is issued. The refresh token is encrypted before storage (same Fernet
-helper as Drive) and an access token is minted per call — access
-tokens are never stored.
+delegated ``Files.ReadWrite`` + ``User.Read`` + ``offline_access`` so
+a refresh token is issued and the account email can be read from
+``/me`` (``Files.ReadWrite`` alone cannot read the profile — the same
+trap that broke the first Google connect). The refresh token is
+encrypted before storage (same Fernet helper as Drive) and an access
+token is minted per call — access tokens are never stored.
 
 Setup needed before OneDrive connect works (one-time, in Azure Portal):
 register an app (personal Microsoft accounts allowed), add redirect
@@ -32,8 +34,10 @@ MS_AUTH_URL = "https://login.microsoftonline.com/common/oauth2/v2.0/authorize"
 MS_TOKEN_URL = "https://login.microsoftonline.com/common/oauth2/v2.0/token"
 GRAPH_BASE = "https://graph.microsoft.com/v1.0"
 # Files.ReadWrite lets the app read/write only the files it creates
-# via its own folder; offline_access is what returns a refresh token.
-MS_SCOPES = "Files.ReadWrite offline_access"
+# via its own folder; User.Read is required to read the account email
+# from /me; offline_access is what returns a refresh token. The Azure
+# app registration must list all three under API permissions.
+MS_SCOPES = "Files.ReadWrite User.Read offline_access"
 
 
 class OneDriveNotConfiguredError(Exception):
