@@ -196,26 +196,74 @@ class DatabaseManager:
     def backfill_user_id(self, owner_id: str) -> None:
         """Give pre-multi-user rows (user_id NULL) to the owner, once.
 
-        Idempotent: only NULL rows are touched, so it is safe to run on
-        every owner sign-in.
+        Also adopts orphan rows whose user_id points at no existing
+        user (e.g. the owner row was recreated with a new id) — such
+        rows are invisible to everyone otherwise. Rows belonging to a
+        real other user are never touched. Idempotent, so it is safe
+        to run on every owner sign-in.
         """
         if self.using_postgres:
             with self._connect() as conn, conn.cursor() as cur:
                 for table in ("diary_entries", "mood_records", "memory_files"):
                     cur.execute(
-                        f"UPDATE {table} SET user_id = %s WHERE user_id IS NULL",
+                        f"UPDATE {table} SET user_id = %s "
+                        "WHERE user_id IS NULL "
+                        "OR user_id NOT IN (SELECT id FROM users)",
                         (owner_id,),
                     )
         else:
+            known_ids = {str(u["id"]) for u in self._users.values()}
             for row in self._entries.values():
-                if row.get("user_id") is None:
+                if row.get("user_id") is None or str(row["user_id"]) not in known_ids:
                     row["user_id"] = owner_id
             for row in self._media.values():
-                if row.get("user_id") is None:
+                if row.get("user_id") is None or str(row["user_id"]) not in known_ids:
                     row["user_id"] = owner_id
             for record in self._moods:
-                if record.get("user_id") is None:
+                if record.get("user_id") is None or str(record["user_id"]) not in known_ids:
                     record["user_id"] = owner_id
+
+    def diagnostics(self) -> dict:
+        """Owner-only counts for data-visibility diagnosis (no content)."""
+        if self.using_postgres:
+            with self._connect() as conn, conn.cursor() as cur:
+                cur.execute(
+                    "SELECT id, email, is_verified, created_at FROM users "
+                    "ORDER BY created_at")
+                users = [{"id": str(r[0]), "email": r[1],
+                          "is_verified": bool(r[2]),
+                          "created_at": r[3].isoformat() if r[3] else None}
+                         for r in cur.fetchall()]
+                tables = {}
+                for table in ("diary_entries", "mood_records", "memory_files",
+                              "storage_accounts", "universe_files"):
+                    cur.execute(f"SELECT COUNT(*) FROM {table}")
+                    tables[table] = cur.fetchone()[0]
+                cur.execute(
+                    "SELECT user_id, COUNT(*) FROM diary_entries "
+                    "GROUP BY user_id")
+                entries_by_user = [
+                    {"user_id": str(r[0]) if r[0] else None, "count": r[1]}
+                    for r in cur.fetchall()]
+            return {"users": users, "tables": tables,
+                    "entries_by_user": entries_by_user}
+        return {
+            "users": [{"id": str(u["id"]), "email": u["email"],
+                       "is_verified": bool(u["is_verified"]),
+                       "created_at": None}
+                      for u in self._users.values()],
+            "tables": {"diary_entries": len(self._entries),
+                       "mood_records": len(self._moods),
+                       "memory_files": len(self._media),
+                       "storage_accounts": len(self._storage_accounts),
+                       "universe_files": len(self._universe_files)},
+            "entries_by_user": [
+                {"user_id": uid, "count": sum(
+                    1 for e in self._entries.values()
+                    if (str(e["user_id"]) if e.get("user_id") else None) == uid)}
+                for uid in {str(e["user_id"]) if e.get("user_id") else None
+                            for e in self._entries.values()}],
+        }
 
     # -- email verification / password-reset codes ----------------------
     def create_verification_code(self, email: str, code_hash: str,

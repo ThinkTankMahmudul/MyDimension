@@ -574,3 +574,10 @@ def set_password(payload: SetPasswordRequest, email: str = Depends(require_admin
 def me(user: dict = Depends(require_user)):
     """Return the signed-in user's email, name and owner flag."""
     return {"email": user["email"], "is_owner": user["is_owner"], "name": user["name"]}
+
+
+@router.get("/api/admin/diagnostics")
+def admin_diagnostics(_email: str = Depends(require_admin)):
+    """Owner-only table/user counts (no entry content) for diagnosing
+    data that exists but is not visible to the signed-in account."""
+    return db_manager.diagnostics()
